@@ -23,7 +23,10 @@ func EncodeParams(params map[string]string) string {
 			v.Add(key, value)
 		}
 	}
-	return v.Encode()
+	// Encode and replace + with %20 for proper space encoding in x-callback-urls
+	// Bear's callback mechanism doesn't properly decode + as space, so we use %20 instead
+	encoded := v.Encode()
+	return strings.ReplaceAll(encoded, "+", "%20")
 }
 
 // ReadFileAsBase64 reads a file and returns its base64 encoded content
