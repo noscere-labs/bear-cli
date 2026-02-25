@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/yourusername/bear-cli/pkg/bear"
 	"github.com/yourusername/bear-cli/pkg/formatter"
+	"github.com/yourusername/bear-cli/pkg/tts"
 	"github.com/yourusername/bear-cli/pkg/util"
 )
 
@@ -397,6 +398,121 @@ Examples:
 	},
 }
 
+// speakCmd converts a Bear note to speech
+var speakCmd = &cobra.Command{
+	Use:   "speak",
+	Short: "Convert a Bear note to speech using TTS",
+	Long: `Read a note from Bear and convert its content to speech using MURF AI TTS.
+
+The note content will be retrieved, cleaned of code blocks and markdown,
+and converted to natural-sounding audio. Audio files are saved to ~/.config/bear-cli/audio/
+
+Examples:
+  bear speak --id "7E4B681B-..."
+  bear speak --title "Meeting Notes"
+  bear speak --id "7E4B681B-..." --voice "en-UK-emma"
+  bear speak --id "7E4B681B-..." --play
+  bear speak --id "7E4B681B-..." --output ~/audio/meeting.mp3`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		// Get command-line flags
+		id, _ := cmd.Flags().GetString("id")
+		title, _ := cmd.Flags().GetString("title")
+		voice, _ := cmd.Flags().GetString("voice")
+		output, _ := cmd.Flags().GetString("output")
+		play, _ := cmd.Flags().GetBool("play")
+		header, _ := cmd.Flags().GetString("header")
+
+		// Validate that ID or Title is provided
+		if id == "" && title == "" {
+			formatter.PrintError(
+				"Must provide either --id or --title",
+				"INVALID_ARGUMENTS",
+				"",
+			)
+			return nil
+		}
+
+		// Create Bear client
+		bearClient, err := bear.NewClient()
+		if err != nil {
+			formatter.PrintError(
+				"Failed to initialize Bear client",
+				"CLIENT_ERROR",
+				err.Error(),
+			)
+			return nil
+		}
+
+		// Read the note
+		note, err := bearClient.ReadNote(bear.ReadNoteOptions{
+			ID:     id,
+			Title:  title,
+			Header: header,
+		})
+
+		if err != nil {
+			formatter.PrintError(
+				fmt.Sprintf("Failed to read note: %v", err),
+				"BEAR_ERROR",
+				err.Error(),
+			)
+			return nil
+		}
+
+		// Create TTS client
+		ttsClient, err := tts.NewClient()
+		if err != nil {
+			formatter.PrintError(
+				"MURF TTS not configured",
+				"MURF_NOT_CONFIGURED",
+				"Set API key with: bear config set-murf --api-key YOUR_KEY",
+			)
+			return nil
+		}
+
+		// Generate speech
+		options := tts.TTSOptions{
+			Text:       note.Content,
+			VoiceID:    voice,
+			OutputPath: output,
+			AutoPlay:   play,
+		}
+
+		result, err := ttsClient.GenerateSpeech(note.Content, options)
+		if err != nil {
+			formatter.PrintError(
+				fmt.Sprintf("Failed to generate speech: %v", err),
+				"TTS_ERROR",
+				err.Error(),
+			)
+			return nil
+		}
+
+		// Check if generation was successful
+		if !result.Success {
+			formatter.PrintError(
+				result.Error,
+				result.ErrorCode,
+				"",
+			)
+			return nil
+		}
+
+		// Format and print success response
+		formatter.PrintSuccess(map[string]interface{}{
+			"note_id":        note.ID,
+			"note_title":     note.Title,
+			"audio_path":     result.AudioPath,
+			"text_length":    result.TextLength,
+			"cleaned_length": result.CleanedLength,
+			"format":         result.Format,
+			"voice_id":       result.VoiceID,
+			"auto_played":    result.AutoPlayed,
+		})
+		return nil
+	},
+}
+
 // tagsCmd manages Bear tags
 var tagsCmd = &cobra.Command{
 	Use:   "tags",
@@ -704,6 +820,118 @@ Example:
 	},
 }
 
+// configSetMurfCmd configures MURF TTS settings
+var configSetMurfCmd = &cobra.Command{
+	Use:   "set-murf",
+	Short: "Configure MURF TTS settings",
+	Long: `Set MURF API key and TTS preferences.
+
+Configuration is saved to ~/.config/bear-cli/config.json
+
+Examples:
+  bear config set-murf --api-key "your-api-key"
+  bear config set-murf --api-key "your-api-key" --voice "en-US-sara" --auto-play`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		// Get flags
+		apiKey, _ := cmd.Flags().GetString("api-key")
+		voice, _ := cmd.Flags().GetString("voice")
+		format, _ := cmd.Flags().GetString("format")
+		sampleRate, _ := cmd.Flags().GetInt("sample-rate")
+		outputDir, _ := cmd.Flags().GetString("output-dir")
+		autoPlay, _ := cmd.Flags().GetBool("auto-play")
+
+		// Validate at least one setting is provided
+		if apiKey == "" && voice == "" && format == "" && sampleRate == 0 && outputDir == "" && !autoPlay {
+			formatter.PrintError(
+				"At least one setting must be provided",
+				"INVALID_ARGUMENTS",
+				"Use --api-key, --voice, --format, --sample-rate, --output-dir, or --auto-play",
+			)
+			return nil
+		}
+
+		// Save config
+		err := util.SetMurfConfig(apiKey, voice, format, sampleRate, outputDir, autoPlay)
+		if err != nil {
+			formatter.PrintError(
+				fmt.Sprintf("Failed to save MURF config: %v", err),
+				"CONFIG_ERROR",
+				err.Error(),
+			)
+			return nil
+		}
+
+		// Format and print success response
+		response := map[string]interface{}{
+			"status": "MURF configuration updated",
+		}
+		if apiKey != "" {
+			response["api_key"] = util.MaskAPIKey(apiKey)
+		}
+		if voice != "" {
+			response["voice_id"] = voice
+		}
+		if format != "" {
+			response["format"] = format
+		}
+		if sampleRate > 0 {
+			response["sample_rate"] = sampleRate
+		}
+		if outputDir != "" {
+			response["output_dir"] = outputDir
+		}
+		response["auto_play"] = autoPlay
+
+		formatter.PrintSuccess(response)
+		return nil
+	},
+}
+
+// configShowMurfCmd displays MURF TTS configuration
+var configShowMurfCmd = &cobra.Command{
+	Use:   "show-murf",
+	Short: "Display MURF TTS configuration",
+	Long: `Show current MURF TTS configuration from ~/.config/bear-cli/config.json
+
+Example:
+  bear config show-murf`,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		// Load current configuration
+		config, err := util.LoadConfig()
+		if err != nil {
+			formatter.PrintError(
+				fmt.Sprintf("Failed to load config: %v", err),
+				"CONFIG_ERROR",
+				err.Error(),
+			)
+			return nil
+		}
+
+		// Check if any MURF config is set
+		isConfigured := config.MurfAPIKey != ""
+
+		// Prepare response with masked API key
+		response := map[string]interface{}{
+			"configured":    isConfigured,
+			"voice_id":      config.MurfVoiceID,
+			"format":        config.MurfFormat,
+			"sample_rate":   config.MurfSampleRate,
+			"output_dir":    config.MurfOutputDir,
+			"auto_play":     config.MurfAutoPlay,
+			"enabled":       config.MurfEnabled,
+		}
+
+		if isConfigured {
+			response["api_key"] = util.MaskAPIKey(config.MurfAPIKey)
+		} else {
+			response["api_key"] = "not configured"
+		}
+
+		formatter.PrintSuccess(response)
+		return nil
+	},
+}
+
 // init sets up all commands and their flags
 func init() {
 	// Create command flags
@@ -740,6 +968,14 @@ func init() {
 	archiveCmd.Flags().StringP("id", "i", "", "Note ID (required)")
 	archiveCmd.Flags().Bool("no-window", false, "Don't show Bear window")
 
+	// Speak command flags
+	speakCmd.Flags().StringP("id", "i", "", "Note ID")
+	speakCmd.Flags().StringP("title", "t", "", "Note title (for lookup)")
+	speakCmd.Flags().StringP("voice", "v", "", "Override voice ID")
+	speakCmd.Flags().StringP("output", "o", "", "Custom output path for audio file")
+	speakCmd.Flags().BoolP("play", "p", false, "Auto-play audio after generation")
+	speakCmd.Flags().StringP("header", "e", "", "Extract specific header section")
+
 	// Tags list command flags
 	tagsListCmd.Flags().StringP("token", "k", "", "API token (or use config)")
 
@@ -753,6 +989,14 @@ func init() {
 	// Config set-token command flags
 	configSetTokenCmd.Flags().StringP("token", "k", "", "API token (required)")
 
+	// Config set-murf command flags
+	configSetMurfCmd.Flags().StringP("api-key", "k", "", "MURF API key")
+	configSetMurfCmd.Flags().StringP("voice", "v", "", "Voice ID (e.g., en-UK-mason)")
+	configSetMurfCmd.Flags().StringP("format", "f", "", "Audio format (MP3, WAV, FLAC, OGG)")
+	configSetMurfCmd.Flags().IntP("sample-rate", "r", 0, "Sample rate in Hz (8000, 16000, 22050, 24000, 44100, 48000)")
+	configSetMurfCmd.Flags().StringP("output-dir", "d", "", "Output directory for audio files")
+	configSetMurfCmd.Flags().BoolP("auto-play", "a", false, "Auto-play audio after generation")
+
 	// Add subcommands to tags command
 	tagsCmd.AddCommand(tagsListCmd)
 	tagsCmd.AddCommand(tagsRenameCmd)
@@ -762,6 +1006,8 @@ func init() {
 	configCmd.AddCommand(configSetTokenCmd)
 	configCmd.AddCommand(configGetTokenCmd)
 	configCmd.AddCommand(configShowCmd)
+	configCmd.AddCommand(configSetMurfCmd)
+	configCmd.AddCommand(configShowMurfCmd)
 }
 
 // GetCommands returns all available commands for the root command
@@ -772,6 +1018,7 @@ func GetCommands() []*cobra.Command {
 		updateCmd,
 		listCmd,
 		archiveCmd,
+		speakCmd,
 		tagsCmd,
 		configCmd,
 	}

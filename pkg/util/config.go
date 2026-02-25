@@ -5,10 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
-// Config represents the bear-cli configuration stored in ~/.bear-cli/config.json
+// Config represents the bear-cli configuration stored in ~/.config/bear-cli/config.json
 type Config struct {
 	Token                  string    `json:"token"`
 	CallbackPort           int       `json:"callback_port"`
@@ -16,6 +17,13 @@ type Config struct {
 	ShowWindow             bool      `json:"show_window"`
 	OutputFormat           string    `json:"output_format"`
 	LastUpdated            time.Time `json:"last_updated"`
+	MurfAPIKey             string    `json:"murf_api_key"`
+	MurfVoiceID            string    `json:"murf_voice_id"`
+	MurfFormat             string    `json:"murf_format"`
+	MurfSampleRate         int       `json:"murf_sample_rate"`
+	MurfOutputDir          string    `json:"murf_output_dir"`
+	MurfAutoPlay           bool      `json:"murf_auto_play"`
+	MurfEnabled            bool      `json:"murf_enabled"`
 }
 
 // DefaultConfig returns a Config with sensible defaults
@@ -30,16 +38,16 @@ func DefaultConfig() Config {
 	}
 }
 
-// ConfigPath returns the path to the config file (~/.bear-cli/config.json)
+// ConfigPath returns the path to the config file (~/.config/bear-cli/config.json)
 func ConfigPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".bear-cli", "config.json"), nil
+	return filepath.Join(home, ".config", "bear-cli", "config.json"), nil
 }
 
-// EnsureConfigDir creates the ~/.bear-cli directory if it doesn't exist
+// EnsureConfigDir creates the ~/.config/bear-cli directory if it doesn't exist
 func EnsureConfigDir() error {
 	path, err := ConfigPath()
 	if err != nil {
@@ -50,6 +58,13 @@ func EnsureConfigDir() error {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("failed to create config directory: %w", err)
 	}
+
+	// Also ensure audio directory exists
+	audioDir := filepath.Join(dir, "audio")
+	if err := os.MkdirAll(audioDir, 0755); err != nil {
+		return fmt.Errorf("failed to create audio directory: %w", err)
+	}
+
 	return nil
 }
 
@@ -142,4 +157,179 @@ func MaskToken(token string) string {
 		return "***"
 	}
 	return token[:6] + "***" + token[len(token)-6:]
+}
+
+// LoadEnvFile loads environment variables from ~/.config/bear-cli/.env if it exists
+func LoadEnvFile() (map[string]string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return map[string]string{}, nil // Return empty map if can't get home dir
+	}
+
+	envPath := filepath.Join(home, ".config", "bear-cli", ".env")
+	envVars := make(map[string]string)
+
+	// If file doesn't exist, that's okay - just return empty map
+	if _, err := os.Stat(envPath); os.IsNotExist(err) {
+		return envVars, nil
+	}
+
+	// Read the file
+	data, err := os.ReadFile(envPath)
+	if err != nil {
+		return map[string]string{}, fmt.Errorf("failed to read .env file: %w", err)
+	}
+
+	// Parse KEY=value format
+	lines := strings.Split(string(data), "\n")
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		// Skip empty lines and comments
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+
+		parts := strings.SplitN(line, "=", 2)
+		if len(parts) == 2 {
+			key := strings.TrimSpace(parts[0])
+			value := strings.TrimSpace(parts[1])
+			// Remove surrounding quotes if present
+			value = strings.Trim(value, "\"'")
+			envVars[key] = value
+		}
+	}
+
+	return envVars, nil
+}
+
+// GetMurfConfig loads MURF configuration from multiple sources with priority:
+// 1. .env file (~/.config/bear-cli/.env)
+// 2. Environment variables (MURF_*)
+// 3. Config file (~/.config/bear-cli/config.json)
+// 4. Defaults
+func GetMurfConfig() (map[string]string, error) {
+	config := make(map[string]string)
+
+	// Load defaults
+	config["voice_id"] = "en-UK-mason"
+	config["format"] = "MP3"
+	config["sample_rate"] = "24000"
+	config["enabled"] = "true"
+	config["auto_play"] = "false"
+
+	home, err := os.UserHomeDir()
+	if err == nil {
+		config["output_dir"] = filepath.Join(home, ".config", "bear-cli", "audio")
+	}
+
+	// Load from .env file (highest priority)
+	envFileVars, err := LoadEnvFile()
+	if err == nil {
+		for key, value := range envFileVars {
+			// Map environment variable names to config keys
+			switch key {
+			case "MURF_API_KEY":
+				config["api_key"] = value
+			case "MURF_VOICE_ID":
+				config["voice_id"] = value
+			case "MURF_FORMAT":
+				config["format"] = value
+			case "MURF_SAMPLE_RATE":
+				config["sample_rate"] = value
+			case "MURF_OUTPUT_DIR":
+				config["output_dir"] = value
+			case "MURF_AUTO_PLAY":
+				config["auto_play"] = value
+			case "MURF_ENABLED":
+				config["enabled"] = value
+			}
+		}
+	}
+
+	// Load from environment variables (medium priority)
+	if apiKey := os.Getenv("MURF_API_KEY"); apiKey != "" {
+		config["api_key"] = apiKey
+	}
+	if voiceID := os.Getenv("MURF_VOICE_ID"); voiceID != "" {
+		config["voice_id"] = voiceID
+	}
+	if format := os.Getenv("MURF_FORMAT"); format != "" {
+		config["format"] = format
+	}
+	if sampleRate := os.Getenv("MURF_SAMPLE_RATE"); sampleRate != "" {
+		config["sample_rate"] = sampleRate
+	}
+	if outputDir := os.Getenv("MURF_OUTPUT_DIR"); outputDir != "" {
+		config["output_dir"] = outputDir
+	}
+	if autoPlay := os.Getenv("MURF_AUTO_PLAY"); autoPlay != "" {
+		config["auto_play"] = autoPlay
+	}
+	if enabled := os.Getenv("MURF_ENABLED"); enabled != "" {
+		config["enabled"] = enabled
+	}
+
+	// Load from config file (low priority)
+	cfg, err := LoadConfig()
+	if err == nil {
+		if cfg.MurfAPIKey != "" {
+			config["api_key"] = cfg.MurfAPIKey
+		}
+		if cfg.MurfVoiceID != "" {
+			config["voice_id"] = cfg.MurfVoiceID
+		}
+		if cfg.MurfFormat != "" {
+			config["format"] = cfg.MurfFormat
+		}
+		if cfg.MurfSampleRate > 0 {
+			config["sample_rate"] = fmt.Sprintf("%d", cfg.MurfSampleRate)
+		}
+		if cfg.MurfOutputDir != "" {
+			config["output_dir"] = cfg.MurfOutputDir
+		}
+		if cfg.MurfEnabled {
+			config["enabled"] = "true"
+		}
+		if cfg.MurfAutoPlay {
+			config["auto_play"] = "true"
+		}
+	}
+
+	return config, nil
+}
+
+// SetMurfConfig saves MURF settings to the config file
+func SetMurfConfig(apiKey, voiceID, format string, sampleRate int, outputDir string, autoPlay bool) error {
+	config, err := LoadConfig()
+	if err != nil {
+		return err
+	}
+
+	if apiKey != "" {
+		config.MurfAPIKey = apiKey
+	}
+	if voiceID != "" {
+		config.MurfVoiceID = voiceID
+	}
+	if format != "" {
+		config.MurfFormat = format
+	}
+	if sampleRate > 0 {
+		config.MurfSampleRate = sampleRate
+	}
+	if outputDir != "" {
+		config.MurfOutputDir = outputDir
+	}
+	config.MurfAutoPlay = autoPlay
+	config.MurfEnabled = true
+
+	return SaveConfig(config)
+}
+
+// MaskAPIKey returns a masked version of the API key for display
+func MaskAPIKey(apiKey string) string {
+	if len(apiKey) <= 12 {
+		return "***"
+	}
+	return apiKey[:6] + "***" + apiKey[len(apiKey)-6:]
 }

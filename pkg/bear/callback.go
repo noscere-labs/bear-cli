@@ -55,8 +55,36 @@ func (s *CallbackServer) Start() error {
 		select {
 		case s.response <- params:
 			// Successfully sent to channel
+			// Return minimal HTML that tries to close and shows friendly message
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
-			w.Write([]byte("OK"))
+			w.Write([]byte(`<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bear CLI</title>
+<style>
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+     display:flex;align-items:center;justify-content:center;height:100vh;
+     margin:0;background:#f5f5f5;color:#333;}
+.msg{text-align:center;padding:2rem;background:white;border-radius:8px;
+     box-shadow:0 2px 8px rgba(0,0,0,0.1);}
+h1{margin:0 0 0.5rem;font-size:1.5rem;color:#059669;}
+p{margin:0;font-size:0.9rem;color:#666;}
+</style>
+</head>
+<body>
+<div class="msg">
+<h1>✓ Success</h1>
+<p>Bear CLI callback received. This window will close automatically.</p>
+</div>
+<script>
+setTimeout(function(){window.close();},500);
+setTimeout(function(){document.body.innerHTML='<div class="msg"><h1>✓ Success</h1><p>You can close this tab now.</p></div>';},600);
+</script>
+</body>
+</html>`))
 		default:
 			// Channel not ready (shouldn't happen)
 			w.WriteHeader(http.StatusInternalServerError)
